@@ -39,19 +39,22 @@ class ProductSpider(scrapy.Spider):
             return
 
         for item in items:
-            labels = item.get('filter_labels', [])  # для title
-            volume = labels[0].get('title', '') if labels else ''  # для title
-            action_lab = item.get('action_labels', [])  # для marketing_tags
-            acton_lab_title = [i.get('title', '') for i in action_lab] if action_lab else []  # для marketing_tags
-            yield TekaalkoItem(
-                timestamp=int(datetime.now().timestamp()),
-                RPC=item.get("uuid"),
-                url=item.get("product_url"),
-                title=f"{item.get('name')}, {volume}".strip(),
-                original=item.get("price"),
-                marketing_tags=acton_lab_title,
-                brand=item.get("brend", {}).get("title"),
-            )
+            slug_product = item.get("slug")
+            product_url = item.get("product_url")
+            action_lab = item.get('action_labels', [])
+            acton_lab_title = [i.get('title', '') for i in action_lab] if action_lab else []
+            if slug_product:
+                # Формируем URL для получения полной информации о товаре
+                product_api_url = f"https://alkoteka.com/web-api/v1/product/{slug_product}?city_uuid={self.city_uuid}"
+                yield scrapy.Request(
+                    url=product_api_url,
+                    callback=self.parse_product,
+                    meta={
+                        'base_item': item,
+                        'product_url': product_url,
+                        'acton_lab_title': acton_lab_title,
+                    }  # Передаем базовые данные
+                )
 
         # Пагинация
 #        meta = data.get("meta", {})
@@ -63,3 +66,29 @@ class ProductSpider(scrapy.Spider):
 #            next_page = current_page + 1
 #            next_url = self.url_template.format(next_page)
 #            yield scrapy.Request(next_url, callback=self.parse)
+
+    def parse_product(self, response):
+        try:
+            product_response = json.loads(response.text)
+            item = product_response.get("results", {})
+            if not item:
+                self.logger.info("No product data found on page: %s", response.url)
+                return
+        except json.JSONDecodeError:
+            self.logger.error("Failed to decode product JSON from %s", response.url)
+            return
+
+        labels = item.get('filter_labels', [])
+        volume = labels[0].get('title', '') if labels else ''
+        for_brand = item.get('description_blocks', [])
+        yield TekaalkoItem(
+            timestamp=int(datetime.now().timestamp()),
+            RPC=item.get("uuid"),
+            url=response.meta.get("product_url"),
+            title=f"{item.get('name')}, {volume}".strip(),
+            marketing_tags=response.meta.get("acton_lab_title"),
+            brand=next(((
+                block.get("values")[0].get("name")
+            ) for block in for_brand if block.get("code") == "brend"), None),
+            original=item.get("price"),
+        )
